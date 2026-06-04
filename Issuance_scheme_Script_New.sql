@@ -1,0 +1,201 @@
+TRUNCATE TABLE ACTIVATION.DBO.IssuanceDataTemp
+BULK INSERT ACTIVATION.DBO.IssuanceDataTemp
+FROM 'D:\SK\IssuancedetailsSep24.csv'
+WITH (FIRSTROW = 1,
+    FIELDTERMINATOR = ',',
+          ROWTERMINATOR='0x0A',
+          MAXERRORS=4);
+DELETE FROM ACTIVATION.DBO.IssuanceDataTemp WHERE Month ='Month'
+--DELETE FROM ACTIVATION.DBO.STBSMaster WHERE Month='Jul-24'
+--DELETE FROM ACTIVATION.DBO.ISSUANCE_Revenue_Master WHERE MMonth='Jul24'
+
+--===================
+--ACTIVATION DATE UPDATE IN IssuanceDataTemp
+--=====================
+
+UPDATE I SET I.Act_date=STB_Activation_Date, I.Status=A.AccountStatus
+FROM  ACTIVATION.DBO.IssuanceDataTemp I
+INNER JOIN
+OBRM.DBO.HN30SEP2024 A 
+ON I.STB_ID=A.STB
+
+--=======================================
+-- STBMaster update
+--=======================================
+INSERT INTO STBSMaster (Month,Entity,State,ORFR_No,Scheme,ORFR_date,Scheme_Type,STB_ID,VC_number,Final_Scheme,Final_Status,Make,LCO_code,Act_date,Status,Returned_STBs,Replacement_STBs)
+select Month,Entity,State,ORFR_No,Scheme,ORFR_date,Scheme_Type,STB_ID,VC_number,Final_Scheme,Final_Status,Make,LCO_code,Act_date,Status,Returned_STBs,Replacement_STBs from ACTIVATION.DBO.IssuanceDataTemp
+
+--=========================================
+--Issuance Revenue Master
+--=========================================
+INSERT INTO ACTIVATION.DBO.ISSUANCE_Revenue_Master
+       (MMonth,Entity,State,ORFR_No,Scheme,ORFR_date,Scheme_Type,STB_ID,VC_number,Final_Scheme,Final_Status,Make,LCO_code,Status,Final_Act_date)
+SELECT --format(CONVERT(date, Month,103), 'MMMyy') MMonth, 
+       Month,
+       Entity,State,ORFR_No,Scheme,
+	   CONvert(date,ORFR_date,103) ORFR_date,
+	   Scheme_Type,STB_ID,VC_number,Final_Scheme,Final_Status,Make,LCO_code,Status,
+	   IIF(cast(Act_date as date) IS NULL,NULL,
+		IIF(cast(Act_date as date)>=CONvert(date,ORFR_date,103),cast(Act_date as date),CONvert(date,ORFR_date,103))) Final_Act_date 
+FROM IssuanceDataTemp WHERE Entity not in ('DSN')
+
+
+UPDATE I SET I.Final_Act_date=STB_Activation_Date, I.Status=A.AccountStatus
+FROM (SELECT STB_ID, STATUS, Final_Act_date FROM  ACTIVATION.DBO.ISSUANCE_Revenue_Master WHERE Final_Act_date IS NULL) I
+INNER JOIN
+OBRM.DBO.HN30SEP2024 A 
+ON I.STB_ID=A.STB
+
+UPDATE I SET I.FINAL_ACT_DATE = NULL
+FROM (SELECT MMONTH, STB_ID, ORFR_DATE, FINAL_ACT_DATE, Status FROM ACTIVATION.DBO.ISSUANCE_Revenue_Master WHERE Status IS NULL) I
+
+UPDATE I SET FINAL_ACT_DATE = ORFR_DATE
+FROM
+(
+SELECT MMONTH, STB_ID, ORFR_DATE, FINAL_ACT_DATE, Status FROM ACTIVATION.DBO.ISSUANCE_Revenue_Master WHERE ORFR_date>Final_Act_date
+) I
+--======================================================================================================================================================================================================
+--SELECT * FROM ACTIVATION.DBO.ISSUANCE_Revenue_Master
+--ALTER TABLE ACTIVATION.DBO.ISSUANCE_Revenue_Master ADD MonthFree float 
+--ALTER TABLE ACTIVATION.DBO.ISSUANCE_Revenue_Master ADD CashBackAmount int
+
+ALTER TABLE ACTIVATION.DBO.ISSUANCE_Revenue_Master ADD JUL24 DECIMAL(38,2) 
+ALTER TABLE ACTIVATION.DBO.ISSUANCE_Revenue_Master ADD CJUL24 DECIMAL(38,0) 
+
+--======================================================================================================================================================================================================
+UPDATE I SET I.JUL24=X1.JUL24, I.CJUL24=X1.CJUL24
+FROM
+ACTIVATION.DBO.ISSUANCE_Revenue_Master I
+INNER JOIN 
+(
+SELECT X.VC_ID, SUM(X.JUL24) JUL24, SUM(X.CJUL24) CJUL24
+FROM
+(
+SELECT VC_ID,SUM(AMOUNT_DEDUCTED) JUL24, 0 as CJUL24 FROM TRANS.DBO.TRANS_JUL2024 GROUP BY VC_ID
+UNION ALL
+select VC AS VC_ID, 0 AS JUL24, SUM(AMOUNT) 'CJUL24' from COLLECTION.DBO.CASHBACK_JUL24 GROUP BY VC
+)X GROUP BY X.VC_ID 
+)X1
+ON I.VC_number=X1.VC_ID
+
+--=====================================================================================================================================================================================================
+
+UPDATE I SET I.MonthFree=X.MonthFree, I.CashBackAmount=X.CashBackAmount
+FROM
+ACTIVATION.DBO.ISSUANCE_Revenue_Master I
+INNER JOIN 
+(
+SELECT Final_Scheme, MonthFree, CashBackAmount FROM scheme_master GROUP BY Final_Scheme, MonthFree, CashBackAmount
+)X  
+ON I.Final_Scheme=X.Final_Scheme
+
+
+SELECT LCO_Code,MMonth, scheme_Type, Final_Scheme, MonthFree, CashBackAmount, count(STB_ID) BOX FROM ACTIVATION.DBO.ISSUANCE_Revenue_Master where Status='Active'
+GROUP BY LCO_Code,MMonth, scheme_Type, Final_Scheme, MonthFree, CashBackAmount
+--======================================================================================================================================================================================================
+
+SELECT 
+X3.MMonth,X3.Entity,X3.State,X3.Scheme,X3.Scheme_Type,X3.Final_Scheme,X3.MonthFree,X3.CashBackAmount,X3.Status,
+X3.AccountStatus_APR24,FORMAT(X3.STB_Activation_Date_APR24_FINAL,'MMMyy') ACT_MONTH,
+COUNT(X3.STB_ID) COUNTOFSTB,
+sum(X3.NETREV_APR23) NETREV_APR23,sum(X3.NETREV_MAY23) NETREV_MAY23,sum(X3.NETREV_JUN23) NETREV_JUN23,
+sum(X3.NETREV_JUL23) NETREV_JUL23,sum(X3.NETREV_AUG23) NETREV_AUG23,sum(X3.NETREV_SEP23) NETREV_SEP23,
+sum(X3.NETREV_OCT23) NETREV_OCT23,sum(X3.NETREV_NOV23) NETREV_NOV23,sum(X3.NETREV_DEC23) NETREV_DEC23,
+sum(X3.NETREV_JAN24) NETREV_JAN24,sum(X3.NETREV_FEB24) NETREV_FEB24,sum(X3.NETREV_MAR24) NETREV_MAR24,
+sum(X3.NETREVE_APR24) NETREVE_APR24
+FROM
+(
+SELECT 
+X2.MMonth,X2.Entity,X2.State,X2.ORFR_No,X2.Scheme,X2.ORFR_date,X2.Scheme_Type,X2.STB_ID,X2.VC_number,X2.Final_Scheme,X2.MonthFree,X2.CashBackAmount,X2.Final_Status,X2.Make,X2.LCO_code,X2.Status,X2.Final_Act_date,
+X2.STB_Activation_Date_APR24, X2.AccountStatus_APR24,
+CASE WHEN X2.STB_Activation_Date_APR24 IS NULL THEN NULL ELSE
+IIF(X2.STB_Activation_Date_APR24>=X2.ORFR_date,X2.STB_Activation_Date_APR24,X2.ORFR_date) END  STB_Activation_Date_APR24_FINAL,
+X2.APR23,X2.CAPR23,X2.MAY23,X2.CMAY23,X2.JUN23,X2.CJUN23,X2.JUL23,X2.CJUL23,X2.AUG23,X2.CAUG23,X2.SEP23,X2.CSEP23,X2.OCT23,X2.COCT23,X2.NOV23,X2.CNOV23,X2.DEC23,X2.CDEC23,X2.JAN24,X2.CJAN24,X2.FEB24,X2.CFEB24,X2.MAR24,X2.CMAR24,X2.APR24,X2.CAPR24,
+X2.NETREV_APR23,X2.NETREV_MAY23,X2.NETREV_JUN23,X2.NETREV_JUL23,X2.NETREV_AUG23,X2.NETREV_SEP23,X2.NETREV_OCT23,X2.NETREV_NOV23,X2.NETREV_DEC23,X2.NETREV_JAN24,X2.NETREV_FEB24,X2.NETREV_MAR24,X2.NETREVE_APR24
+FROM
+(
+SELECT 
+X.MMonth,X.Entity,X.State,X.ORFR_No,X.Scheme,X.ORFR_date,X.Scheme_Type,X.STB_ID,X.VC_number,X.Final_Scheme,X.MonthFree,X.CashBackAmount,X.Final_Status,X.Make,X.LCO_code,X.Status,X.Final_Act_date,
+       X.APR23,X.CAPR23,X.MAY23,X.CMAY23,X.JUN23,X.CJUN23,X.JUL23,X.CJUL23,X.AUG23,X.CAUG23,X.SEP23,X.CSEP23,X.OCT23,X.COCT23,X.NOV23,X.CNOV23,X.DEC23,X.CDEC23,X.JAN24,X.CJAN24,X.FEB24,X.CFEB24,X.MAR24,X.CMAR24,X.APR24,X.CAPR24,
+	   X1.STB_Activation_Date STB_Activation_Date_APR24, X1.AccountStatus AccountStatus_APR24,
+	   X.NETREV_APR23,X.NETREV_MAY23,X.NETREV_JUN23,X.NETREV_JUL23,X.NETREV_AUG23,X.NETREV_SEP23,X.NETREV_OCT23,X.NETREV_NOV23,X.NETREV_DEC23,X.NETREV_JAN24,X.NETREV_FEB24,X.NETREV_MAR24,X.NETREVE_APR24
+FROM
+(
+SELECT MMonth,Entity,State,ORFR_No,Scheme,ORFR_date,Scheme_Type,STB_ID,VC_number,Final_Scheme,MonthFree,CashBackAmount,Final_Status,Make,LCO_code,Status,Final_Act_date,
+       APR23,CAPR23,MAY23,CMAY23,JUN23,CJUN23,JUL23,CJUL23,AUG23,CAUG23,SEP23,CSEP23,OCT23,COCT23,NOV23,CNOV23,DEC23,CDEC23,JAN24,CJAN24,FEB24,CFEB24,MAR24,CMAR24,APR24,CAPR24,
+	   COALESCE(APR23,0)-COALESCE(CAPR23,0) NETREV_APR23,COALESCE(MAY23,0)-COALESCE(CMAY23,0) NETREV_MAY23,COALESCE(JUN23,0)-COALESCE(CJUN23,0) NETREV_JUN23,
+	   COALESCE(JUL23,0)-COALESCE(CJUL23,0) NETREV_JUL23,COALESCE(AUG23,0)-COALESCE(CAUG23,0) NETREV_AUG23,COALESCE(SEP23,0)-COALESCE(CSEP23,0) NETREV_SEP23,
+	   COALESCE(OCT23,0)-COALESCE(COCT23,0) NETREV_OCT23,COALESCE(NOV23,0)-COALESCE(CNOV23,0) NETREV_NOV23,COALESCE(DEC23,0)-COALESCE(CDEC23,0) NETREV_DEC23,
+	   COALESCE(JAN24,0)-COALESCE(CJAN24,0) NETREV_JAN24,COALESCE(FEB24,0)-COALESCE(CFEB24,0) NETREV_FEB24,COALESCE(MAR24,0)-COALESCE(CMAR24,0) NETREV_MAR24,
+	   COALESCE(APR24,0)-COALESCE(CAPR24,0) NETREVE_APR24
+       FROM ISSUANCE_Revenue_Master WHERE  MMonth in ('APR23','MAY23','JUN23','JUL23','AUG23','SEP23','OCT23','NOV23','DEC23','JAN24','FEB24','MAR24','APR24')
+)X
+LEFT OUTER JOIN
+(
+SELECT  STB, VC, STB_Activation_Date, AccountStatus  FROM OBRM.DBO.HN30APR2024
+)X1 ON X.STB_ID=X1.STB
+)X2
+)X3 GROUP BY X3.MMonth,X3.Entity,X3.State,X3.Scheme,X3.Scheme_Type,X3.Final_Scheme,X3.MonthFree,X3.CashBackAmount,X3.Status,
+X3.AccountStatus_APR24,FORMAT(X3.STB_Activation_Date_APR24_FINAL,'MMMyy')
+
+
+--============================================================================================================================================================================================================
+
+
+SELECT X1.MMonth,X1.Entity,X1.State,X1.ORFR_No,X1.Scheme,X1.ORFR_date,X1.Scheme_Type,X1.STB_ID,X1.VC_number,X1.Final_Scheme,X1.Final_Status,X1.Make,X1.LCO_code,X1.Status,X1.Final_Act_date,X1.MonthFree,X1.CashBackAmount,AccountStatus,
+       X2.APR23,X2.MAY23,X2.JUN23,X2.JUL23,X2.AUG23,X2.SEP23,X2.OCT23,X2.NOV23,X2.DEC23,X2.JAN24,X2.FEB24,X2.MAR24,X2.APR24,
+	   X1.NETREV_APR23,X1.NETREV_MAY23,X1.NETREV_JUN23,X1.NETREV_JUL23,X1.NETREV_AUG23,X1.NETREV_SEP23,X1.NETREV_OCT23,X1.NETREV_NOV23,X1.NETREV_DEC23,X1.NETREV_JAN24,X1.NETREV_FEB24,X1.NETREV_MAR24,X1.NETREVE_APR24
+FROM
+(
+select A.MMonth,A.Entity,A.State,A.ORFR_No,A.Scheme,A.ORFR_date,A.Scheme_Type,A.STB_ID,A.VC_number,A.Final_Scheme,A.Final_Status,A.Make,A.LCO_code,A.Status,A.Final_Act_date,A.MonthFree,A.CashBackAmount,AA.AccountStatus,
+A.NETREV_APR23,A.NETREV_MAY23,A.NETREV_JUN23,A.NETREV_JUL23,A.NETREV_AUG23,A.NETREV_SEP23,A.NETREV_OCT23,A.NETREV_NOV23,A.NETREV_DEC23,A.NETREV_JAN24,A.NETREV_FEB24,A.NETREV_MAR24,A.NETREVE_APR24
+FROM
+(
+select MMonth,Entity,State,ORFR_No,Scheme,ORFR_date,Scheme_Type,STB_ID,VC_number,Final_Scheme,Final_Status,Make,LCO_code,Status,Final_Act_date,MonthFree,CashBackAmount,
+COALESCE(APR23,0)-COALESCE(CAPR23,0) NETREV_APR23,COALESCE(MAY23,0)-COALESCE(CMAY23,0) NETREV_MAY23,COALESCE(JUN23,0)-COALESCE(CJUN23,0) NETREV_JUN23,
+	   COALESCE(JUL23,0)-COALESCE(CJUL23,0) NETREV_JUL23,COALESCE(AUG23,0)-COALESCE(CAUG23,0) NETREV_AUG23,COALESCE(SEP23,0)-COALESCE(CSEP23,0) NETREV_SEP23,
+	   COALESCE(OCT23,0)-COALESCE(COCT23,0) NETREV_OCT23,COALESCE(NOV23,0)-COALESCE(CNOV23,0) NETREV_NOV23,COALESCE(DEC23,0)-COALESCE(CDEC23,0) NETREV_DEC23,
+	   COALESCE(JAN24,0)-COALESCE(CJAN24,0) NETREV_JAN24,COALESCE(FEB24,0)-COALESCE(CFEB24,0) NETREV_FEB24,COALESCE(MAR24,0)-COALESCE(CMAR24,0) NETREV_MAR24,
+	   COALESCE(APR24,0)-COALESCE(CAPR24,0) NETREVE_APR24
+ from ACTIVATION.dbo.ISSUANCE_Revenue_Master 
+)A
+LEFT OUTER JOIN
+(
+SELECT STB, AccountStatus FROM OBRM.DBO.HN30APR2024
+)AA ON A.STB_ID=AA.STB
+
+)X1
+LEFT OUTER JOIN
+(
+SELECT X.STB, COUNT(CASE WHEN X.APR23='Y' THEN X.APR23 END ) APR23,COUNT(CASE WHEN X.MAY23='Y' THEN X.MAY23 END) MAY23,COUNT(CASE WHEN X.JUN23='Y' THEN X.JUN23 END) JUN23,COUNT(CASE WHEN X.JUL23='Y' THEN X.JUL23 END) JUL23,COUNT(CASE WHEN X.AUG23='Y' THEN X.AUG23 END) AUG23,COUNT(CASE WHEN X.SEP23='Y' THEN X.SEP23 END) SEP23,COUNT(CASE WHEN X.OCT23='Y' THEN X.OCT23 END) OCT23,COUNT(CASE WHEN X.NOV23='Y' THEN X.NOV23 END) NOV23,
+              COUNT(CASE WHEN X.DEC23='Y' THEN X.DEC23 END) DEC23,COUNT(CASE WHEN X.JAN24='Y' THEN X.JAN24 END) JAN24,COUNT(CASE WHEN X.FEB24='Y' THEN X.FEB24 END) FEB24,COUNT(CASE WHEN X.MAR24='Y' THEN X.MAR24 END) MAR24,COUNT(CASE WHEN X.APR24='Y' THEN X.APR24 END) APR24
+FROM
+(
+SELECT STB, 'Y' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 FROM OBRM.dbo.HN30APR2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'Y' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN31MAY2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'Y' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN30JUN2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'Y' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN31JUL2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'Y' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN31AUG2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'Y' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN30SEP2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'Y' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN31OCT2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,'Y'AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN30NOV2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'Y' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN31DEC2023 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'Y' AS JAN24,'' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN31JAN2024 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'Y' AS FEB24,'' AS MAR24,'' AS APR24 from OBRM.dbo.HN29FEB2024 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'Y' AS MAR24,'' AS APR24 from OBRM.dbo.HN31MAR2024 where AccountStatus='Active'
+UNION ALL
+select STB, '' AS APR23,'' AS MAY23,'' AS JUN23,'' AS JUL23,'' AS AUG23,'' AS SEP23,'' AS OCT23,''AS NOV23,'' AS DEC23,'' AS JAN24,'' AS FEB24,'' AS MAR24,'Y' AS APR24 from OBRM.dbo.HN30APR2024 where AccountStatus='Active'
+)X GROUP BY X.STB
+)X2
+ON X1.STB_ID=X2.STB
